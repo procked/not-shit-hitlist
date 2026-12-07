@@ -1,0 +1,33 @@
+# Push a tag like v0.1.1 and this builds the WowUp-ready release:
+#   NotShitHitlist-v0.1.1-forever.zip  (folder NotShitHitlist/ inside)
+#   release.json                       (tells WowUp it's for the Forever client)
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build zip
+        run: |
+          set -e
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          ZIP="NotShitHitlist-${TAG}-forever.zip"
+          sed -i "s/^## Version:.*/## Version: ${VER}/" NotShitHitlist/NotShitHitlist.toc
+          IFACE=$(grep -m1 '^## Interface:' NotShitHitlist/NotShitHitlist.toc | sed 's/[^0-9]//g')
+          mkdir -p dist
+          zip -r "dist/${ZIP}" NotShitHitlist -x '*.DS_Store'
+          cat > dist/release.json <<JSON
+          {"releases":[{"name":"Not Shit Hitlist","version":"${TAG}","filename":"${ZIP}","nolib":false,
+            "metadata":[{"flavor":"forever","interface":${IFACE}}]}]}
+          JSON
+          echo "ZIP=${ZIP}" >> "$GITHUB_ENV"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" "dist/${ZIP}" dist/release.json --title "${GITHUB_REF_NAME}" --generate-notes
