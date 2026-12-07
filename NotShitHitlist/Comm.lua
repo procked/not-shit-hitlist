@@ -182,6 +182,19 @@ function Comm:Send(mtype, payload, lane)
   return true
 end
 
+-- Result codes that mean the message itself is invalid (retrying can't help).
+local BAD_MESSAGE = { [1] = true, [2] = true, [4] = true, [7] = true }
+local failStreak = 0
+local retryHead, retryCount = nil, 0
+
+function Comm.ResultName(code)
+  local e = Enum and Enum.SendAddonMessageResult
+  if type(e) == "table" then
+    for k, v in pairs(e) do if v == code then return k .. " " .. tostring(code) end end
+  end
+  return "code " .. tostring(code)
+end
+
 local function sendRaw(msg)
   local send = C_ChatInfo and C_ChatInfo.SendAddonMessage
   if type(send) ~= "function" then return -1 end
@@ -233,6 +246,7 @@ function Comm:Pump()
       local result = sendRaw(queue[1])
       Comm.stats.results[result] = (Comm.stats.results[result] or 0) + 1
       if result == 0 then
+        failStreak = 0
         table.remove(queue, 1)
         tokens = tokens - 1
         Comm.stats.sent = Comm.stats.sent + 1
@@ -249,15 +263,23 @@ function Comm:Pump()
         NS:Log("comm", "not in a guild: dropping ", Comm:Queued(), " queued parts")
         for _, lane in ipairs(LANE_ORDER) do wipe(lane) end
         break
-      else
+      elseif BAD_MESSAGE[result] then -- our bug: this message can never send
         table.remove(queue, 1)
         queue = nextLane()
         Comm.stats.failed = Comm.stats.failed + 1
-        NS:Log("comm", "send failed with result ", result)
-        if not Comm.warned and Comm.stats.failed >= 3 then
+        NS:Log("ERROR", "send rejected: ", Comm.ResultName(result), "; dropped one part")
+      else -- anything else (general error, unknown code): keep it and retry later
+        Comm.stats.failed = Comm.stats.failed + 1
+        failStreak = failStreak + 1
+        if retryHead == queue[1] then retryCount = retryCount + 1 else retryHead, retryCount = queue[1], 1 end
+        NS:Log("comm", "send failed: ", Comm.ResultName(result), " (streak ", failStreak, ", try ", retryCount, ")")
+        if retryCount >= 5 then table.remove(queue, 1); retryHead = nil end
+        if failStreak >= 5 and not Comm.warned then
           Comm.warned = true
-          NS:Print("|cffff5555Guild sync blocked (code ", result, ").|r Trial accounts can't send addon messages.")
+          NS:Print("|cffff5555Guild sync can't send right now|r (", Comm.ResultName(result), "). It keeps retrying.")
         end
+        Comm:Hold(math.min(120, 10 * failStreak), "send failed: " .. Comm.ResultName(result))
+        break
       end
     end
     if Comm:Queued() > 0 or tokens < SEND_BURST then

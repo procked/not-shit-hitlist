@@ -382,6 +382,43 @@ def lockdown_holds_then_sends():
 
 
 @test
+def unknown_send_error_retries():
+    """An unrecognised send result (e.g. 9 GeneralError) must not drop messages or blame trial accounts."""
+    w, a, b = two_clients()
+    a.S.cfg.sendError = 9
+    a.set_unit("target", ENEMY)
+    a.run("NS.DB:AddPlayer(NS.Detect:ReadUnit('target'))")
+    w.advance(30)
+    assert b.entry(ENEMY_KEY) is None
+    assert a.log_has("send failed: code 9"), a.log_lines()[-5:]
+    a.S.cfg.sendError = None
+    w.advance(150)
+    assert b.entry(ENEMY_KEY) is not None, "message lost after transient send errors"
+    assert not any("Trial" in l for l in a.log_lines())
+    assert not w.errors(), w.errors()
+
+
+@test
+def newcomer_served_once():
+    """Two veterans serving one newcomer must not each send every record (GUILD reaches everyone)."""
+    w = World()
+    a = w.add("Alice Ashford", "Player-1-0000000A")
+    b = w.add("Bob Brightwood", "Player-1-0000000B")
+    for i in range(60):
+        a.run(f"NS.DB:AddPlayer({{name='Foe{i}', surname='Num{i}', faction='Horde'}})")
+    w.advance(300)
+    assert b.count("P") == 60
+    sa, sb = a.S.sent, b.S.sent
+    c = w.add("Cal Newman", "Player-1-0000000C")
+    w.advance(400)
+    assert c.count("P") == 60, c.count("P")
+    sent = (a.S.sent - sa) + (b.S.sent - sb)
+    print(f"      newcomer got 60 records; veterans sent {sent} parts")
+    assert sent < 60, sent
+    assert not w.errors(), w.errors()
+
+
+@test
 def steady_state_traffic_is_small():
     w = World()
     cs = [w.add(f"Mate{i} Test", f"Player-1-000001{i:02d}") for i in range(6)]

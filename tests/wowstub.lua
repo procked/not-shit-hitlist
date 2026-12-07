@@ -196,6 +196,7 @@ function C_ChatInfo.SendAddonMessage(prefix, msg, chan)
   assert(type(msg) == "string" and #msg <= 255, "addon message too long: " .. tostring(msg and #msg))
   assert(#prefix <= 16, "prefix too long")
   if S.cfg.instance then return 11 end
+  if S.cfg.sendError then return S.cfg.sendError end
   if S.tokens < 1 then S.throttled = S.throttled + 1 return 3 end
   S.tokens = S.tokens - 1
   S.sent = S.sent + 1

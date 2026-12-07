@@ -118,7 +118,7 @@ function Sync:Publish(r, noSend)
     " kos=", tostring(r.kos), " status=", tostring(r.status))
   if not noSend then
     local text = Comm().Serialize(r)
-    if text then Comm():Send("D", text, "normal") end
+    if text then Sync.MarkRecent(r); Comm():Send("D", text, "normal") end
   end
   return r
 end
@@ -269,7 +269,7 @@ function Sync:OnSummary(payload, sender)
   for short, r in pairs(have) do
     if not theirs[short] or theirs[short] < r.updated then push[#push + 1] = r end
   end
-  if #push > 0 then self:SendBatch(push) end
+  if #push > 0 then self:SendBatch(push, sender) end
   for i = 1, #want, 40 do
     local slice = {}
     for j = i, math.min(#want, i + 39) do slice[#slice + 1] = want[j] end
@@ -290,12 +290,32 @@ function Sync:OnRequest(payload, sender)
     if r and #out < 80 then out[#out + 1] = r end
   end
   NS:Log("sync", sender, " asked for ", #out, " records")
-  self:SendBatch(out)
+  self:SendBatch(out, sender)
   return true
 end
 
 -- Sends records (anyone's) in batches as R messages on the bulk lane.
-function Sync:SendBatch(records)
+-- Every record broadcast on the guild channel (by me or anyone) in the last
+-- RECENT seconds: id -> updated + time. GUILD messages reach everyone online,
+-- so re-sending a version the requester already heard wastes the send budget.
+local RECENT = 120
+local recent = {}
+local function markRecent(r)
+  local id = r.id or DB().ExpectedId(r)
+  if id then recent[id] = { u = r.updated, t = GetTime() } end
+end
+-- True if this version went out after `requester` was first heard from,
+-- so they already got it.
+local function isRecent(r, requester)
+  local id = r.id or DB().ExpectedId(r)
+  local x = id and recent[id]
+  local peer = requester and Sync.peers[requester]
+  if not (x and peer and peer.first) then return false end
+  return x.u == r.updated and GetTime() - x.t < RECENT and x.t > peer.first
+end
+Sync.MarkRecent = markRecent
+
+function Sync:SendBatch(records, requester)
   local batch, size = {}, 0
   local function flush()
     if #batch == 0 then return end
@@ -303,15 +323,19 @@ function Sync:SendBatch(records)
     self.stats.relays = self.stats.relays + #batch
     batch, size = {}, 0
   end
+  local skipped = 0
   for _, r in ipairs(records) do
-    local text = Comm().Serialize(r)
+    local text = not isRecent(r, requester) and Comm().Serialize(r)
+    if not text then skipped = skipped + 1 end
     if text then
+      markRecent(r)
       if size + #text > BATCH_BYTES then flush() end
       batch[#batch + 1] = text
       size = size + #text + 1
     end
   end
   flush()
+  if skipped > 0 then NS:Log("sync", "skipped ", skipped, " records already sent in the last ", RECENT, "s") end
 end
 
 -- D: the sender's own record (must be its author). R: relayed records.
@@ -319,6 +343,7 @@ function Sync:OnData(payload, sender, own)
   local stored = 0
   for _, text in ipairs(own and { payload } or split(payload, GS)) do
     local r, why = Comm().Deserialize(text)
+    if r then markRecent(r) end
     if not r then
       Comm():Reject(why, sender)
     elseif own and DB().AuthorKey(r.author) ~= DB().AuthorKey(sender) then
@@ -409,6 +434,7 @@ end
 function Sync:OnMessage(mtype, payload, sender)
   local peer = self.peers[sender] or {}
   peer.t = GetTime()
+  peer.first = peer.first or GetTime()
   self.peers[sender] = peer
   if mtype == "H" then return self:OnHello(payload, sender) end
   if mtype == "S" then return self:OnSummary(payload, sender) end

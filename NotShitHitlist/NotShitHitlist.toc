@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: |cffc41e3aNot Shit|r Hitlist
 ## Notes: Guild kill-on-sight list that syncs itself. Tracks who ganks you and who you kill.
-## Version: 0.1.0
+## Version: 0.1.1
 ## SavedVariables: NotShitHitlistDB, NotShitHitlistLog
 ## OptionalDeps: Hitlist
 ## IconTexture: Interface\TargetingFrame\UI-TargetingFrame-Skull
